@@ -9,6 +9,11 @@
   "main": "cf_entry.py",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["python_workers", "python_dedicated_snapshot"],
+  // Serve the Worker on https://movie-api.streamvy.me (Cloudflare manages the
+  // DNS record and certificate for this custom domain automatically).
+  "routes": [
+    { "pattern": "movie-api.streamvy.me", "custom_domain": true }
+  ],
   "observability": {
     "enabled": true
   }
