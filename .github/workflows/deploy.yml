@@ -1,0 +1,54 @@
+name: Deploy API Worker
+
+# Deploys the FastAPI app (main.py wrapped by cf_entry.py) to the
+# `streamvy-api` Cloudflare Python Worker at https://movie-api.streamvy.me on
+# every push to main.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-streamvy-api-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: f887e4f2d8e1cb501a4a94e0ed573a09
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check Cloudflare credentials
+        id: creds
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN secret is not set; skipping deploy."
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.creds.outputs.skip != '1'
+        uses: astral-sh/setup-uv@v6
+
+      - if: steps.creds.outputs.skip != '1'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - if: steps.creds.outputs.skip != '1'
+        name: Install wrangler (used by pywrangler)
+        run: npm ci --no-audit --no-fund
+
+      - if: steps.creds.outputs.skip != '1'
+        name: Run helper tests
+        run: PYTHONPATH=. uv run python tests/test_tmdb.py
+
+      - if: steps.creds.outputs.skip != '1'
+        name: Deploy Python Worker
+        run: uv run pywrangler deploy
