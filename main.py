@@ -58,9 +58,37 @@ app.add_middleware(
 )
 
 BASE_URL = "https://moviebox.ph"
-API_BASE = "https://h5-api.aoneroom.com/wefeed-h5api-bff"
+API_BASE = os.environ.get(
+    "MOVIEBOX_API_BASE", "https://h5-api.aoneroom.com/wefeed-h5api-bff"
+).rstrip("/")
+
+# The primary API host answers HTTP 429 to some data-centre egress, notably
+# Cloudflare Workers. The mirrors serve the same paths, so retry there.
+API_BASE_FALLBACKS = [
+    base.strip().rstrip("/")
+    for base in os.environ.get(
+        "MOVIEBOX_API_BASE_FALLBACKS",
+        "https://moviebox.ph/wefeed-h5api-bff,https://mzfi.me/wefeed-h5api-bff",
+    ).split(",")
+    if base.strip()
+]
 
 _bearer_token = None
+
+
+def _api_base_candidates() -> list[str]:
+    candidates: list[str] = []
+    for base in [API_BASE, *API_BASE_FALLBACKS]:
+        if base and base not in candidates:
+            candidates.append(base)
+    return candidates
+
+
+def _with_api_base(url: str, base: str) -> str:
+    for candidate in _api_base_candidates():
+        if url.startswith(candidate):
+            return base + url[len(candidate):]
+    return url
 
 DEFAULT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36",
@@ -146,16 +174,26 @@ async def _get_bearer_token() -> str:
     if _bearer_token:
         return _bearer_token
     async with httpx.AsyncClient(follow_redirects=True, timeout=25) as client:
-        resp = await client.get(f"{API_BASE}/home?host=moviebox.ph", headers=DEFAULT_HEADERS)
-        x_user = resp.headers.get("x-user")
-        if x_user:
-            _bearer_token = json.loads(x_user).get("token")
-        if not _bearer_token:
-            # fallback: read from set-cookie
-            cookie = resp.headers.get("set-cookie", "")
-            m = re.search(r"token=([^;]+)", cookie)
-            if m:
-                _bearer_token = m.group(1)
+        for base in _api_base_candidates():
+            resp = await client.get(
+                f"{base}/home?host=moviebox.ph", headers=DEFAULT_HEADERS
+            )
+            if resp.status_code != 200:
+                continue
+            x_user = resp.headers.get("x-user")
+            if x_user:
+                try:
+                    _bearer_token = json.loads(x_user).get("token")
+                except ValueError:
+                    _bearer_token = None
+            if not _bearer_token:
+                # fallback: read from set-cookie
+                cookie = resp.headers.get("set-cookie", "")
+                m = re.search(r"token=([^;]+)", cookie)
+                if m:
+                    _bearer_token = m.group(1)
+            if _bearer_token:
+                break
     return _bearer_token or ""
 
 
@@ -167,24 +205,32 @@ async def _make_request(url: str, method: str = "GET", payload: dict = None, cus
         "Authorization": f"Bearer {token}" if token else "",
         **(custom_headers or {})
     }
+    last_status = None
     async with httpx.AsyncClient(follow_redirects=True, timeout=25) as client:
         try:
-            if method == "POST":
-                resp = await client.post(url, headers=headers, json=payload)
-            else:
-                resp = await client.get(url, headers=headers)
+            for base in _api_base_candidates():
+                target = _with_api_base(url, base)
+                if method == "POST":
+                    resp = await client.post(target, headers=headers, json=payload)
+                else:
+                    resp = await client.get(target, headers=headers)
 
-            # Refresh token if server sends a new one
-            x_user = resp.headers.get("x-user")
-            if x_user:
-                new_token = json.loads(x_user).get("token")
-                if new_token:
-                    _bearer_token = new_token
+                # Refresh token if server sends a new one
+                x_user = resp.headers.get("x-user")
+                if x_user:
+                    new_token = json.loads(x_user).get("token")
+                    if new_token:
+                        _bearer_token = new_token
 
-            if resp.status_code != 200:
-                raise HTTPException(status_code=502, detail=f"Upstream API error: {resp.status_code}")
+                last_status = resp.status_code
+                if resp.status_code == 200:
+                    return resp.json()
+                # Retry on another host when the primary is rate-limited or
+                # briefly unavailable; other errors are the caller's answer.
+                if resp.status_code not in (429, 500, 502, 503, 504):
+                    break
 
-            return resp.json()
+            raise HTTPException(status_code=502, detail=f"Upstream API error: {last_status}")
         except Exception as e:
             if isinstance(e, HTTPException): raise e
             raise HTTPException(status_code=502, detail=f"Request failed: {str(e)}")

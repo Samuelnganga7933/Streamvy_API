@@ -11,7 +11,13 @@ def _sync_env(env) -> None:
     Python Workers hand bindings to the entrypoint as `env`, while main.py and
     tmdb.py read their configuration from os.environ.
     """
-    for key in ("TMDB_API_KEY", "ALLOWED_ORIGINS", "DATABASE_URL"):
+    for key in (
+        "TMDB_API_KEY",
+        "ALLOWED_ORIGINS",
+        "DATABASE_URL",
+        "MOVIEBOX_API_BASE",
+        "MOVIEBOX_API_BASE_FALLBACKS",
+    ):
         try:
             value = getattr(env, key)
         except Exception:
