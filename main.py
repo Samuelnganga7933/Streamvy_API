@@ -380,34 +380,52 @@ async def dashboard():
 
 
 @app.get("/api/_diag")
-async def _diag():
+async def _diag(url: str = ""):
+    from js import fetch as _js_fetch, Object
+    from pyodide.ffi import to_js
+
+    targets = {
+        "example": "https://example.com/",
+        "primary": f"{API_BASE}/home?host=moviebox.ph",
+        "moviebox.ng": "https://moviebox.ng/wefeed-h5api-bff/home?host=moviebox.ph",
+        "moviebox.com": "https://moviebox.com/wefeed-h5api-bff/home?host=moviebox.ph",
+        "netfilm.world": "https://netfilm.world/wefeed-h5api-bff/home?host=moviebox.ph",
+        "h5-api.hakunaymatata": "https://h5-api.hakunaymatata.com/wefeed-h5api-bff/home?host=moviebox.ph",
+        "api.hakunaymatata": "https://api.hakunaymatata.com/wefeed-h5api-bff/home?host=moviebox.ph",
+        "h5-api.netfilm": "https://h5-api.netfilm.world/wefeed-h5api-bff/home?host=moviebox.ph",
+        "api.moviebox.ph": "https://api.moviebox.ph/wefeed-h5api-bff/home?host=moviebox.ph",
+        "h5-api.moviebox.ph": "https://h5-api.moviebox.ph/wefeed-h5api-bff/home?host=moviebox.ph",
+        "moviebox.co": "https://moviebox.co/wefeed-h5api-bff/home?host=moviebox.ph",
+        "api.aoneroom": "https://api.aoneroom.com/wefeed-h5api-bff/home?host=moviebox.ph",
+        "h5-api.aoneroom.nohost": "https://h5-api.aoneroom.com/wefeed-h5api-bff/home",
+    }
+    if url:
+        from urllib.parse import urlparse
+
+        host = urlparse(url).hostname or ""
+        if not (host.endswith("moviebox.ph") or host.endswith("moviebox.ng") or host.endswith("moviebox.com") or host.endswith("moviebox.co") or host.endswith("aoneroom.com") or host.endswith("netfilm.world") or host.endswith("hakunaymatata.com")):
+            return {"error": "host not allowed"}
+        targets = {"custom": url}
+
     out = {}
-    try:
-        from js import fetch as _js_fetch, Object
-        from pyodide.ffi import to_js
-
-        async def _try(label, url, headers=None):
-            opts = {"method": "GET"}
-            if headers:
-                opts["headers"] = headers
-            try:
-                resp = await asyncio.wait_for(
-                    _js_fetch(url, to_js(opts, dict_converter=Object.fromEntries)),
-                    timeout=10,
-                )
-                txt = await asyncio.wait_for(resp.text(), timeout=10)
-                out[label] = {
-                    "status": resp.status,
-                    "len": len(txt),
-                    "xuser": bool(resp.headers.get("x-user")),
-                }
-            except Exception as exc:
-                out[label] = {"err": f"{type(exc).__name__}: {exc}"}
-
-        await _try("example", "https://example.com/")
-        await _try("moviebox", f"{API_BASE}/home?host=moviebox.ph", DEFAULT_HEADERS)
-    except Exception as exc:
-        out["outer"] = f"{type(exc).__name__}: {exc}"
+    for label, target in targets.items():
+        opts = {"method": "GET"}
+        if label != "example":
+            opts["headers"] = DEFAULT_HEADERS
+        try:
+            resp = await asyncio.wait_for(
+                _js_fetch(target, to_js(opts, dict_converter=Object.fromEntries)),
+                timeout=12,
+            )
+            txt = await asyncio.wait_for(resp.text(), timeout=12)
+            out[label] = {
+                "status": resp.status,
+                "len": len(txt),
+                "xuser": bool(resp.headers.get("x-user")),
+                "head": txt[:140],
+            }
+        except Exception as exc:
+            out[label] = {"err": f"{type(exc).__name__}: {exc}"}
     return out
 
 
