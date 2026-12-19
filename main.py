@@ -44,13 +44,6 @@ try:
 except Exception:  # pragma: no cover - exercised only when the wheel is absent
     CurlAsyncSession = None
 
-# Python Workers ship a fetch() bridge; the HTTP clients' data-centre egress
-# gets 429 from MovieBox, while the Worker fetch gets through.
-try:
-    from workers import fetch as _worker_fetch
-except Exception:  # local uvicorn / docker: no Workers runtime
-    _worker_fetch = None
-
 app = FastAPI(
     title="MovieBox API Pro",
     description="Full Pure REST API for moviebox.ph — Zero Scraping",
@@ -176,17 +169,6 @@ def _cache_put(value: Any, *key: str) -> None:
 # ---------------------------------------------------------------------------
 
 async def _do_http(client, url, method, headers, payload=None):
-    """One upstream call: Workers fetch() when hosted, httpx otherwise."""
-    if _worker_fetch is not None:
-        kwargs = {"method": method, "headers": headers}
-        if payload is not None:
-            kwargs["body"] = json.dumps(payload)
-        resp = await _worker_fetch(url, **kwargs)
-        status = resp.status_code
-        hdrs = resp.headers
-        data = json.loads(await resp.text()) if status == 200 else None
-        return status, hdrs, data
-
     if method == "POST":
         resp = await client.post(url, headers=headers, json=payload)
     else:
@@ -377,56 +359,6 @@ async def dashboard():
     </html>
     """
     return HTMLResponse(content=html_content)
-
-
-@app.get("/api/_diag")
-async def _diag(url: str = ""):
-    from js import fetch as _js_fetch, Object
-    from pyodide.ffi import to_js
-
-    targets = {
-        "example": "https://example.com/",
-        "primary": f"{API_BASE}/home?host=moviebox.ph",
-        "moviebox.ng": "https://moviebox.ng/wefeed-h5api-bff/home?host=moviebox.ph",
-        "moviebox.com": "https://moviebox.com/wefeed-h5api-bff/home?host=moviebox.ph",
-        "netfilm.world": "https://netfilm.world/wefeed-h5api-bff/home?host=moviebox.ph",
-        "h5-api.hakunaymatata": "https://h5-api.hakunaymatata.com/wefeed-h5api-bff/home?host=moviebox.ph",
-        "api.hakunaymatata": "https://api.hakunaymatata.com/wefeed-h5api-bff/home?host=moviebox.ph",
-        "h5-api.netfilm": "https://h5-api.netfilm.world/wefeed-h5api-bff/home?host=moviebox.ph",
-        "api.moviebox.ph": "https://api.moviebox.ph/wefeed-h5api-bff/home?host=moviebox.ph",
-        "h5-api.moviebox.ph": "https://h5-api.moviebox.ph/wefeed-h5api-bff/home?host=moviebox.ph",
-        "moviebox.co": "https://moviebox.co/wefeed-h5api-bff/home?host=moviebox.ph",
-        "api.aoneroom": "https://api.aoneroom.com/wefeed-h5api-bff/home?host=moviebox.ph",
-        "h5-api.aoneroom.nohost": "https://h5-api.aoneroom.com/wefeed-h5api-bff/home",
-    }
-    if url:
-        from urllib.parse import urlparse
-
-        host = urlparse(url).hostname or ""
-        if not (host.endswith("moviebox.ph") or host.endswith("moviebox.ng") or host.endswith("moviebox.com") or host.endswith("moviebox.co") or host.endswith("aoneroom.com") or host.endswith("netfilm.world") or host.endswith("hakunaymatata.com")):
-            return {"error": "host not allowed"}
-        targets = {"custom": url}
-
-    out = {}
-    for label, target in targets.items():
-        opts = {"method": "GET"}
-        if label != "example":
-            opts["headers"] = DEFAULT_HEADERS
-        try:
-            resp = await asyncio.wait_for(
-                _js_fetch(target, to_js(opts, dict_converter=Object.fromEntries)),
-                timeout=12,
-            )
-            txt = await asyncio.wait_for(resp.text(), timeout=12)
-            out[label] = {
-                "status": resp.status,
-                "len": len(txt),
-                "xuser": bool(resp.headers.get("x-user")),
-                "head": txt[:140],
-            }
-        except Exception as exc:
-            out[label] = {"err": f"{type(exc).__name__}: {exc}"}
-    return out
 
 
 @app.get("/health")
