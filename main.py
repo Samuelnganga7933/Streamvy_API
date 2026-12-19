@@ -206,6 +206,7 @@ async def _make_request(url: str, method: str = "GET", payload: dict = None, cus
         **(custom_headers or {})
     }
     last_status = None
+    attempts: list[str] = []
     async with httpx.AsyncClient(follow_redirects=True, timeout=25) as client:
         try:
             for base in _api_base_candidates():
@@ -223,14 +224,14 @@ async def _make_request(url: str, method: str = "GET", payload: dict = None, cus
                         _bearer_token = new_token
 
                 last_status = resp.status_code
+                attempts.append(f"{base.split('/')[2]}={resp.status_code}")
                 if resp.status_code == 200:
                     return resp.json()
-                # Retry on another host when the primary is rate-limited or
-                # briefly unavailable; other errors are the caller's answer.
-                if resp.status_code not in (429, 500, 502, 503, 504):
-                    break
 
-            raise HTTPException(status_code=502, detail=f"Upstream API error: {last_status}")
+            raise HTTPException(
+                status_code=502,
+                detail=f"Upstream API error: {last_status} ({', '.join(attempts)})",
+            )
         except Exception as e:
             if isinstance(e, HTTPException): raise e
             raise HTTPException(status_code=502, detail=f"Request failed: {str(e)}")
