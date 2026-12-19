@@ -379,6 +379,38 @@ async def dashboard():
     return HTMLResponse(content=html_content)
 
 
+@app.get("/api/_diag")
+async def _diag():
+    out = {}
+    try:
+        from js import fetch as _js_fetch, Object
+        from pyodide.ffi import to_js
+
+        async def _try(label, url, headers=None):
+            opts = {"method": "GET"}
+            if headers:
+                opts["headers"] = headers
+            try:
+                resp = await asyncio.wait_for(
+                    _js_fetch(url, to_js(opts, dict_converter=Object.fromEntries)),
+                    timeout=10,
+                )
+                txt = await asyncio.wait_for(resp.text(), timeout=10)
+                out[label] = {
+                    "status": resp.status,
+                    "len": len(txt),
+                    "xuser": bool(resp.headers.get("x-user")),
+                }
+            except Exception as exc:
+                out[label] = {"err": f"{type(exc).__name__}: {exc}"}
+
+        await _try("example", "https://example.com/")
+        await _try("moviebox", f"{API_BASE}/home?host=moviebox.ph", DEFAULT_HEADERS)
+    except Exception as exc:
+        out["outer"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
 @app.get("/health")
 async def health():
     """Report which transport the media relay will use.
