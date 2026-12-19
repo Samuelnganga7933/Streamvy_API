@@ -44,6 +44,13 @@ try:
 except Exception:  # pragma: no cover - exercised only when the wheel is absent
     CurlAsyncSession = None
 
+# Python Workers ship a fetch() bridge; the HTTP clients' data-centre egress
+# gets 429 from MovieBox, while the Worker fetch gets through.
+try:
+    from workers import fetch as _worker_fetch
+except Exception:  # local uvicorn / docker: no Workers runtime
+    _worker_fetch = None
+
 app = FastAPI(
     title="MovieBox API Pro",
     description="Full Pure REST API for moviebox.ph — Zero Scraping",
@@ -168,6 +175,27 @@ def _cache_put(value: Any, *key: str) -> None:
 # original main.py, which measured this exact handshake).
 # ---------------------------------------------------------------------------
 
+async def _do_http(client, url, method, headers, payload=None):
+    """One upstream call: Workers fetch() when hosted, httpx otherwise."""
+    if _worker_fetch is not None:
+        kwargs = {"method": method, "headers": headers}
+        if payload is not None:
+            kwargs["body"] = json.dumps(payload)
+        resp = await _worker_fetch(url, **kwargs)
+        status = resp.status_code
+        hdrs = resp.headers
+        data = json.loads(await resp.text()) if status == 200 else None
+        return status, hdrs, data
+
+    if method == "POST":
+        resp = await client.post(url, headers=headers, json=payload)
+    else:
+        resp = await client.get(url, headers=headers)
+    status = resp.status_code
+    data = resp.json() if status == 200 else None
+    return status, resp.headers, data
+
+
 async def _get_bearer_token() -> str:
     """Auto-acquire a guest JWT from the x-user response header."""
     global _bearer_token
@@ -175,12 +203,15 @@ async def _get_bearer_token() -> str:
         return _bearer_token
     async with httpx.AsyncClient(follow_redirects=True, timeout=25) as client:
         for base in _api_base_candidates():
-            resp = await client.get(
-                f"{base}/home?host=moviebox.ph", headers=DEFAULT_HEADERS
+            status, hdrs, _ = await _do_http(
+                client,
+                f"{base}/home?host=moviebox.ph",
+                "GET",
+                DEFAULT_HEADERS,
             )
-            if resp.status_code != 200:
+            if status != 200:
                 continue
-            x_user = resp.headers.get("x-user")
+            x_user = hdrs.get("x-user")
             if x_user:
                 try:
                     _bearer_token = json.loads(x_user).get("token")
@@ -188,7 +219,7 @@ async def _get_bearer_token() -> str:
                     _bearer_token = None
             if not _bearer_token:
                 # fallback: read from set-cookie
-                cookie = resp.headers.get("set-cookie", "")
+                cookie = hdrs.get("set-cookie", "")
                 m = re.search(r"token=([^;]+)", cookie)
                 if m:
                     _bearer_token = m.group(1)
@@ -211,22 +242,21 @@ async def _make_request(url: str, method: str = "GET", payload: dict = None, cus
         try:
             for base in _api_base_candidates():
                 target = _with_api_base(url, base)
-                if method == "POST":
-                    resp = await client.post(target, headers=headers, json=payload)
-                else:
-                    resp = await client.get(target, headers=headers)
+                status, hdrs, data = await _do_http(
+                    client, target, method, headers, payload
+                )
 
                 # Refresh token if server sends a new one
-                x_user = resp.headers.get("x-user")
+                x_user = hdrs.get("x-user")
                 if x_user:
                     new_token = json.loads(x_user).get("token")
                     if new_token:
                         _bearer_token = new_token
 
-                last_status = resp.status_code
-                attempts.append(f"{base.split('/')[2]}={resp.status_code}")
-                if resp.status_code == 200:
-                    return resp.json()
+                last_status = status
+                attempts.append(f"{base.split('/')[2]}={status}")
+                if status == 200:
+                    return data
 
             raise HTTPException(
                 status_code=502,
